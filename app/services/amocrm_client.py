@@ -198,7 +198,7 @@ class AmoCRMClient:
                 # ~3-7 секунд и три лишних HTTP-запроса), сразу поднимаем
                 # вызывающему коду — WARNING уже залогирован в _handle_response.
                 raise
-            except aiohttp.ClientError as e:
+            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                 last_error = e
                 logger.error(
                     "AmoCRM API error (attempt %d/%d): %s", attempt + 1, max_attempts, e

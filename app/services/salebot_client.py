@@ -49,9 +49,16 @@ class SalebotClient:
         Salebot периодически отдаёт 502/503/504 — это временные сбои на их
         стороне. Без ретрая такое сообщение терялось бы безвозвратно, поэтому
         эти ошибки повторяем с экспоненциальной задержкой. Таймауты (asyncio.TimeoutError)
-        также считаются временными и ретраятся. Ошибки вида 4xx
-        (например 404 client_not_found) не ретраим — они не временные, повтор
-        их не исправит.
+        и ошибки установки соединения (aiohttp.ClientConnectorError — включая TLS/SSL,
+        например самоподписанный сертификат от DDoS-Guard перед chatter.salebot.pro,
+        и DNS/TCP-connect) также считаются временными и ретраятся: на этом этапе
+        тело запроса ещё не отправлено, поэтому Salebot ничего не получает и повтор
+        не может привести к задвоению сообщения на их стороне. Если все внутренние
+        попытки исчерпаны — ошибка пробрасывается как RetryableSalebotError, чтобы
+        воркер (worker.py) поставил сообщение на внешний requeue (до 5 раундов с
+        паузой 30 сек), а не терял его молча. Ошибки вида 4xx с содержательным ответом
+        от Salebot (например 404 client_not_found) не ретраим — они не временные,
+        повтор их не исправит.
 
         Args:
             client_id: salebot_client_id из БД (это client.id из webhook, НЕ platform_id!)
@@ -129,7 +136,15 @@ class SalebotClient:
                         except json.JSONDecodeError:
                             return {"status": "ok", "response": text}
 
-            except (RetryableSalebotError, asyncio.TimeoutError) as e:
+            except (RetryableSalebotError, asyncio.TimeoutError, aiohttp.ClientConnectorError) as e:
+                # aiohttp.ClientConnectorError (включая ClientConnectorCertificateError,
+                # ClientConnectorSSLError, ошибки DNS/TCP-connect) возникает на этапе
+                # установки соединения — до отправки тела запроса. Salebot в этот
+                # момент ничего не получает, поэтому повтор не может привести к
+                # задвоению сообщения на их стороне. Наблюдалось на практике как
+                # кратковременные (минуты-часы) сбои DDoS-Guard перед chatter.salebot.pro
+                # с самоподписанным сертификатом — без ретрая такие сообщения
+                # терялись безвозвратно после одной единственной попытки.
                 last_error = e
                 logger.error(
                     "Salebot temporary error sending message (attempt %d/%d): client_id=%s, %s",
@@ -146,7 +161,16 @@ class SalebotClient:
                 logger.error(
                     "All %d retry attempts to Salebot failed: client_id=%s", retry, client_id
                 )
-                raise
+                # После исчерпания внутренних попыток пробрасываем как
+                # RetryableSalebotError, чтобы worker.py поймал её в своём
+                # except RetryableSalebotError и поставил сообщение в requeue
+                # (до 5 раундов с паузой 30 сек), а не потерял молча. Без этого
+                # asyncio.TimeoutError/ClientConnectorError пробросились бы как
+                # есть и не попали бы под внешний requeue (RetryableSalebotError
+                # пробрасываем как есть — она уже нужного типа).
+                if isinstance(e, RetryableSalebotError):
+                    raise
+                raise RetryableSalebotError(str(e)) from e
             except Exception as e:
                 logger.error("Error sending message to Salebot (non-retryable): %s", e)
                 raise
