@@ -295,8 +295,8 @@ _BOT_CONFIGS: dict[str, BotConfig] = {
         lead_name="Заявка: TG - @el_oge_diagnostika_bot",
     ),
     "El_School_Ege_bot": BotConfig(
-        pipeline_id=10195498,
-        status_id=80731234,
+        pipeline_id=10243538,
+        status_id=81078194,
         lead_name="Заявка: TG - @El_School_Ege_bot",
         pipeline_triggers=(
             ("Отправить номер",      10243538, 81078194),
@@ -418,6 +418,13 @@ _BOT_CONFIGS: dict[str, BotConfig] = {
         pipeline_id=9472270,
         status_id=75778598,
         lead_name="Заявка: TG - @el_asya_bot",
+        pipeline_triggers=_SALES_PIPELINE_TRIGGERS,
+        stage_order=_TG_BOTS_STAGE_ORDER,
+    ),
+    "el_personal_oge_bot": BotConfig(
+        pipeline_id=9472270,
+        status_id=75778598,
+        lead_name="Заявка: TG - @el_personal_oge_bot",
         pipeline_triggers=_SALES_PIPELINE_TRIGGERS,
         stage_order=_TG_BOTS_STAGE_ORDER,
     ),
