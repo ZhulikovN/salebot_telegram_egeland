@@ -1,6 +1,8 @@
 """Менеджер диалогов Salebot ↔ amoCRM."""
 import asyncio
 import logging
+import time
+from datetime import datetime
 from uuid import uuid4
 
 import aiohttp
@@ -32,6 +34,13 @@ from app.settings import settings
 from app.utils.redis_connection import get_redis
 
 logger = logging.getLogger(__name__)
+
+# Кэш входных блоков (приветствий) по ботам: bot_name -> (время загрузки, {block_id}).
+# ConversationManager создаётся заново на каждую пачку сообщений, поэтому кэш
+# живёт на уровне процесса. Нужен, чтобы не считать статистику в БД на каждое
+# сообщение бота.
+_ENTRY_BLOCKS_CACHE_TTL_SEC = 300
+_entry_blocks_cache: dict[str, tuple[float, set[int]]] = {}
 
 # amoCRM иногда присылает видео (например .mov) с message_type="file" вместо
 # "video" — тогда relay пробует только sendDocument и клиент получает видео
@@ -1130,6 +1139,7 @@ class ConversationManager:
         bot_name: str,
         message_text: str,
         attachments: list[str] | None = None,
+        block_id: int | None = None,
     ) -> None:
         """
         Переслать сообщение бота в amojo (отображается как второй участник диалога).
@@ -1146,6 +1156,9 @@ class ConversationManager:
                 picture/video/file) определяется автоматически по расширению
                 ссылки (см. _get_amojo_media_type в amojo_client.py), так же
                 как для сообщений клиента в handle_salebot_message.
+            block_id: ID блока бота (message_id вебхука Salebot), из которого
+                отправлено сообщение. Нужен для определения перезапуска бота
+                (см. _maybe_create_restart_task).
         """
         conversation = await self.storage.get_by_platform_id(platform_id, bot_name)
 
@@ -1228,6 +1241,126 @@ class ConversationManager:
                 "platform_id=%s, bot=%s",
                 platform_id,
                 bot_name,
+            )
+
+        await self._maybe_create_restart_task(
+            conversation=conversation,
+            platform_id=platform_id,
+            bot_name=bot_name,
+            block_id=block_id,
+        )
+
+    async def _get_entry_block_ids(self, bot_name: str) -> set[int]:
+        """Входные блоки (приветствия) бота с кэшем на _ENTRY_BLOCKS_CACHE_TTL_SEC."""
+        cached = _entry_blocks_cache.get(bot_name)
+        if cached and time.monotonic() - cached[0] < _ENTRY_BLOCKS_CACHE_TTL_SEC:
+            return cached[1]
+        entry_blocks = await self.storage.get_entry_block_ids(
+            bot_name,
+            min_clients=settings.BOT_ENTRY_BLOCK_MIN_CLIENTS,
+            min_share=settings.BOT_ENTRY_BLOCK_MIN_SHARE,
+        )
+        _entry_blocks_cache[bot_name] = (time.monotonic(), entry_blocks)
+        return entry_blocks
+
+    async def _maybe_create_restart_task(
+        self,
+        conversation: Conversation,
+        platform_id: str,
+        bot_name: str,
+        block_id: int | None,
+    ) -> None:
+        """
+        Поставить задачу менеджеру, если клиент перезапустил бота.
+
+        Перезапуск: бот заново присылает блок приветствия (входной блок) клиенту,
+        у которого диалог уже существует. Работает только для ботов с
+        BotConfig.restart_task=True (по ТЗ это el_personal_bot).
+
+        Входные блоки определяются автоматически, без ключевых слов и ручных
+        списков: блок, пришедший в первые BOT_RESTART_NEW_DIALOG_GRACE_SEC секунд
+        жизни диалога, записывается как "первый блок" клиента; блок, который
+        первым получили достаточно много новых клиентов, считается приветствием.
+
+        Задача ставится и на закрытые сделки (ТЗ). Любая ошибка только
+        логируется: пересылка сообщения клиента от неё не должна зависеть.
+
+        Args:
+            conversation: Диалог клиента с этим ботом
+            platform_id: Telegram ID клиента
+            bot_name: Название бота
+            block_id: ID блока бота (message_id вебхука Salebot) или None
+        """
+        if block_id is None or not get_bot_config(bot_name).restart_task:
+            return
+
+        try:
+            age_sec = (datetime.now() - conversation.created_at).total_seconds()
+            if age_sec < settings.BOT_RESTART_NEW_DIALOG_GRACE_SEC:
+                # Первый запуск нового клиента: задачу не ставим, блок идёт
+                # в статистику входных блоков.
+                await self.storage.register_first_block(bot_name, platform_id, block_id)
+                logger.info(
+                    "Bot restart check: first block of new dialog, no task: "
+                    "platform_id=%s, bot=%s, block_id=%s, dialog_age=%.0fs",
+                    platform_id,
+                    bot_name,
+                    block_id,
+                    age_sec,
+                )
+                return
+
+            entry_blocks = await self._get_entry_block_ids(bot_name)
+            if block_id not in entry_blocks:
+                return
+
+            # Двойное нажатие запуска даёт два приветствия подряд: одна задача.
+            redis = get_redis()
+            debounce_key = f"bot_restart_task:{bot_name}:{platform_id}"
+            if not await redis.set(
+                debounce_key, "1", nx=True, ex=settings.BOT_RESTART_DEBOUNCE_SEC
+            ):
+                logger.info(
+                    "Bot restart task skipped (duplicate greeting within %ss): "
+                    "platform_id=%s, bot=%s, block_id=%s",
+                    settings.BOT_RESTART_DEBOUNCE_SEC,
+                    platform_id,
+                    bot_name,
+                    block_id,
+                )
+                return
+
+            if not conversation.lead_id:
+                logger.warning(
+                    "Bot restart detected but conversation has no lead, task not created: "
+                    "platform_id=%s, bot=%s",
+                    platform_id,
+                    bot_name,
+                )
+                return
+
+            task_id = await self.amocrm.create_task(
+                lead_id=conversation.lead_id,
+                text=settings.BOT_RESTART_TASK_TEXT,
+                task_type_id=settings.AMOCRM_TASK_TYPE_CONTROL_ID,
+                complete_till_days=settings.BOT_RESTART_TASK_DEADLINE_DAYS,
+            )
+            logger.info(
+                "bot restart task created: task_id=%s, lead_id=%s, platform_id=%s, "
+                "bot=%s, block_id=%s",
+                task_id,
+                conversation.lead_id,
+                platform_id,
+                bot_name,
+                block_id,
+            )
+        except Exception as e:
+            logger.warning(
+                "Failed to process bot restart: platform_id=%s, bot=%s, block_id=%s: %s",
+                platform_id,
+                bot_name,
+                block_id,
+                e,
             )
 
     async def handle_amojo_message(

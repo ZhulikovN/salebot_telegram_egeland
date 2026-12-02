@@ -140,6 +140,10 @@ class BotConfig:
     # Формат: {status_id: rank}. None = гард выключен (движение в любую сторону).
     # Гард применяется только когда текущая и целевая воронка совпадают.
     stage_order: dict[int, int] | None = field(default=None)
+    # Ставить задачу "Контроль" ответственному по сделке, когда клиент
+    # перезапускает бота (бот заново присылает блок приветствия в уже
+    # существующий диалог). См. ConversationManager._maybe_create_restart_task.
+    restart_task: bool = field(default=False)
 
 
 # Конфигурация для каждого бота.
@@ -340,6 +344,7 @@ _BOT_CONFIGS: dict[str, BotConfig] = {
         pipeline_id=9472270,
         status_id=75778598,
         lead_name="Заявка: TG - @el_personal_bot",
+        restart_task=True,
         pipeline_triggers=_SALES_PIPELINE_TRIGGERS,
         stage_order=_TG_BOTS_STAGE_ORDER,
         keywords=(

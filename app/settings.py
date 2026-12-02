@@ -159,6 +159,31 @@ class Settings(BaseSettings):
     STATUS_SUCCESS: int = Field(default=142, description="ID статуса 'Успешно'")
     STATUS_CLOSED: int = Field(default=143, description="ID статуса 'Закрыто'")
 
+    # Задача менеджеру при перезапуске бота (ТЗ: только el_personal_bot,
+    # см. BotConfig.restart_task в app/config/bot_routing.py).
+    AMOCRM_TASK_TYPE_CONTROL_ID: int = Field(
+        default=1633665, description="ID типа задачи 'Контроль' в AmoCRM"
+    )
+    BOT_RESTART_TASK_TEXT: str = Field(
+        default="Клиент перезапустил бота!",
+        description="Текст задачи при перезапуске бота клиентом",
+    )
+    BOT_RESTART_TASK_DEADLINE_DAYS: int = Field(
+        default=1, description="Срок выполнения задачи о перезапуске бота, дней"
+    )
+    # Блок воронки считается "входным" (приветствие), если его первым получили
+    # не меньше BOT_ENTRY_BLOCK_MIN_CLIENTS разных НОВЫХ клиентов бота (блок
+    # пришёл в первые BOT_RESTART_NEW_DIALOG_GRACE_SEC секунд жизни диалога)
+    # и доля таких клиентов не меньше BOT_ENTRY_BLOCK_MIN_SHARE (отсекает
+    # случайные блоки из середины воронки, которые изредка оказываются первыми).
+    BOT_ENTRY_BLOCK_MIN_CLIENTS: int = Field(default=5)
+    BOT_ENTRY_BLOCK_MIN_SHARE: float = Field(default=0.05)
+    # Защита от двойного нажатия запуска (два приветствия подряд = один перезапуск).
+    BOT_RESTART_DEBOUNCE_SEC: int = Field(default=10)
+    # Блок, пришедший в первые N секунд жизни диалога, это первый запуск
+    # (не перезапуск): задачу не ставим, блок идёт в статистику входных блоков.
+    BOT_RESTART_NEW_DIALOG_GRACE_SEC: int = Field(default=60)
+
     # PostgreSQL
     POSTGRES_HOST: str = Field(description="Хост PostgreSQL сервера")
     POSTGRES_PORT: int = Field(default=5432, description="Порт PostgreSQL сервера")

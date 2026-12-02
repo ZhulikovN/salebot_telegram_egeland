@@ -2,7 +2,8 @@
 import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import Index, Integer, String, Text, select
+from sqlalchemy import BigInteger, Index, Integer, String, Text, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -61,6 +62,30 @@ class Conversation(Base):
         Index("idx_contact_id", "contact_id"),
         # Уникальность: один диалог на пару (клиент + бот)
         Index("idx_platform_bot", "platform_id", "bot_name", unique=True),
+    )
+
+
+class BotFirstBlock(Base):
+    """
+    Первый блок воронки бота, который бот прислал клиенту.
+
+    Нужна для определения перезапуска бота: блок, который бот присылает
+    первым большинству новых клиентов, считается приветствием, и его повторное
+    появление у клиента с уже существующим диалогом значит перезапуск.
+    Уникальность: одна запись на пару (бот + клиент).
+    """
+
+    __tablename__ = "bot_first_blocks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    bot_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    platform_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    block_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    __table_args__ = (
+        Index("idx_bot_first_blocks_bot_platform", "bot_name", "platform_id", unique=True),
+        Index("idx_bot_first_blocks_bot_block", "bot_name", "block_id"),
     )
 
 
@@ -441,6 +466,72 @@ class ConversationStorage:
                 )
             )
             return list(result.scalars().all())
+
+    async def register_first_block(
+        self, bot_name: str, platform_id: str, block_id: int
+    ) -> bool:
+        """
+        Запомнить первый блок воронки, который бот прислал клиенту.
+
+        Args:
+            bot_name: Название бота
+            platform_id: Telegram ID клиента
+            block_id: ID блока бота (message_id из вебхука Salebot)
+
+        Returns:
+            True если запись создана (это первый блок клиента у нас),
+            False если у клиента уже был сохранён первый блок.
+        """
+        async with self.AsyncSessionLocal() as session:
+            stmt = (
+                pg_insert(BotFirstBlock)
+                .values(
+                    bot_name=bot_name,
+                    platform_id=platform_id,
+                    block_id=block_id,
+                    created_at=datetime.now(),
+                )
+                .on_conflict_do_nothing(index_elements=["bot_name", "platform_id"])
+                .returning(BotFirstBlock.id)
+            )
+            result = await session.execute(stmt)
+            inserted = result.scalar_one_or_none() is not None
+            await session.commit()
+            return inserted
+
+    async def get_entry_block_ids(
+        self, bot_name: str, min_clients: int, min_share: float
+    ) -> set[int]:
+        """
+        Получить входные блоки (приветствия) бота.
+
+        Блок считается входным, если его первым получили не меньше min_clients
+        разных клиентов бота и их доля среди всех клиентов бота не меньше min_share.
+
+        Args:
+            bot_name: Название бота
+            min_clients: Минимум разных клиентов, получивших блок первым
+            min_share: Минимальная доля клиентов (0..1)
+
+        Returns:
+            Множество block_id входных блоков (пустое, если данных мало)
+        """
+        async with self.AsyncSessionLocal() as session:
+            result = await session.execute(
+                select(BotFirstBlock.block_id, func.count())
+                .where(BotFirstBlock.bot_name == bot_name)
+                .group_by(BotFirstBlock.block_id)
+            )
+            rows = result.all()
+
+        total = sum(count for _, count in rows)
+        if not total:
+            return set()
+        return {
+            block_id
+            for block_id, count in rows
+            if count >= min_clients and count / total >= min_share
+        }
 
     async def close(self) -> None:
         """Закрыть все соединения с БД."""

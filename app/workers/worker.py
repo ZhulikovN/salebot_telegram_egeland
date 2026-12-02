@@ -138,6 +138,7 @@ async def process_salebot_message(data: dict) -> None:
             "tg_username": data.get("tg_username"),
             "utm_data": data.get("utm_data"),
             "is_bot_message": data.get("is_bot_message", False),
+            "block_id": data.get("block_id"),
         })
 
         # Увеличиваем счётчик необработанных сообщений
@@ -240,6 +241,7 @@ async def process_salebot_message(data: dict) -> None:
                             platform_id=msg["platform_id"],
                             bot_name=msg["bot_name"],
                             message_text=msg["message_text"] or "",
+                            block_id=msg.get("block_id"),
                             attachments=msg.get("attachments") or [],
                         )
                         logger.debug(

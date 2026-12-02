@@ -117,6 +117,9 @@ async def salebot_webhook(webhook: SalebotWebhook, request: Request) -> dict[str
                 "tg_username": tg_username,
                 "utm_data": webhook.utm_data,
                 "is_bot_message": is_bot,
+                # ID блока бота (для определения перезапуска бота, см.
+                # ConversationManager._maybe_create_restart_task).
+                "block_id": webhook.message_id,
             },
             queue_name=queue_name,
         )
