@@ -414,9 +414,24 @@ class SalebotClient:
                                 f"Salebot save_variables error {response.status}: {text[:200]}"
                             )
 
+                        # 400 с голым телом "ERROR" (без описания причины) — то же
+                        # непонятное состояние на стороне Salebot, что и в send_message():
+                        # через некоторое время тот же запрос может пройти. Даём шанс на
+                        # повтор вместо немедленного отказа. Остальные 4xx с содержательным
+                        # телом (реальная ошибка запроса) по-прежнему не повторяем.
+                        if response.status == 400 and text.strip() == "ERROR":
+                            raise RetryableSalebotError(
+                                f"Salebot save_variables error {response.status}: {text[:200]}"
+                            )
+
                         if response.status >= 400:
                             logger.warning(
-                                "Salebot save_variables error %s: %s", response.status, text
+                                "Salebot save_variables error %s: client_id=%s, "
+                                "variables=%s, %s",
+                                response.status,
+                                client_id,
+                                variables,
+                                text,
                             )
                             return
 
@@ -435,11 +450,15 @@ class SalebotClient:
                     delay = 2**attempt
                     await asyncio.sleep(delay)
                     continue
+                # variables в логе — чтобы можно было найти клиента и сделку и
+                # поправить значение в Salebot вручную (например, amo_lead_id
+                # для ссылки на оплату).
                 logger.warning(
                     "Error saving Salebot variables (non-critical, all %d attempts failed): "
-                    "client_id=%s, %s",
+                    "client_id=%s, variables=%s, %s",
                     retry,
                     client_id,
+                    variables,
                     e,
                 )
                 return
