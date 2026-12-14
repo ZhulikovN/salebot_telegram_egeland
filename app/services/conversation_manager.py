@@ -642,6 +642,7 @@ class ConversationManager:
         try:
             # Определяем конфигурацию воронки/этапа/названия по боту
             bot_config = get_bot_config(bot_name)
+            utm_data = bot_config.with_utm_defaults(utm_data)
             logger.info(
                 "Bot config for %r: pipeline=%s, status=%s, lead_name=%r",
                 bot_name,
@@ -810,6 +811,7 @@ class ConversationManager:
         """
         try:
             bot_config = get_bot_config(bot_name)
+            utm_data = bot_config.with_utm_defaults(utm_data)
 
             # Проверяем жив ли контакт из БД.
             # Если AmoCRM вернул {} (204) — контакт поглощён NOVA.
