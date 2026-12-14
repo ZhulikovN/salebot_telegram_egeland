@@ -6,6 +6,10 @@ from app.settings import settings
 # Тег, который ставится на ВСЕ сделки из этой интеграции (Salebot-pro).
 SALEBOT_PRO_TAG_ID: int = 929163
 
+# Тег "РОДИТЕЛЬ" — ставится при создании сделки из Instagram-аккаунтов
+# bio_el_oge, russichka_oge_ell, matematica_oge_ell.
+PARENT_TAG_ID: int = 946329
+
 # Куда переносится сделка el_oge_diagnostika_bot при старте el_personal_bot
 # по deeplink ?start=diag_* (см. diag_start в
 # ConversationManager.handle_salebot_message, app/services/conversation_manager.py).
@@ -144,6 +148,18 @@ class BotConfig:
     # перезапускает бота (бот заново присылает блок приветствия в уже
     # существующий диалог). См. ConversationManager._maybe_create_restart_task.
     restart_task: bool = field(default=False)
+    # Фиксированное значение utm_source для сделок этого бота (по ТЗ).
+    # Если задано — всегда записывается в utm_source при создании сделки,
+    # вместо значения из Salebot. У остальных ботов None — ничего не меняется.
+    utm_source: str | None = field(default=None)
+
+    def with_utm_defaults(self, utm_data: dict | None) -> dict | None:
+        """Вернуть utm_data с фиксированным utm_source бота. Если у бота он не задан — utm_data без изменений."""
+        if not self.utm_source:
+            return utm_data
+        merged = dict(utm_data or {})
+        merged["utm_source"] = self.utm_source
+        return merged
 
 
 # Конфигурация для каждого бота.
@@ -212,7 +228,7 @@ _BOT_CONFIGS: dict[str, BotConfig] = {
         pipeline_id=9472270,
         status_id=75778594,
         lead_name="Заявка: IG - bio_el_oge",
-        default_tags=(681886,),  # тег "instagram"
+        default_tags=(681886, PARENT_TAG_ID),  # instagram, РОДИТЕЛЬ
         platform_id_field=settings.FIELD_IG_USERNAME,
         create_keywords=("курс",),
     ),
@@ -220,7 +236,7 @@ _BOT_CONFIGS: dict[str, BotConfig] = {
         pipeline_id=9472270,
         status_id=75778594,
         lead_name="Заявка: IG - russichka_oge_ell",
-        default_tags=(681886,),  # тег "instagram"
+        default_tags=(681886, PARENT_TAG_ID),  # instagram, РОДИТЕЛЬ
         platform_id_field=settings.FIELD_IG_USERNAME,
         create_keywords=("курс",),
     ),
@@ -228,7 +244,7 @@ _BOT_CONFIGS: dict[str, BotConfig] = {
         pipeline_id=9472270,
         status_id=75778594,
         lead_name="Заявка: IG - matematica_oge_ell",
-        default_tags=(681886,),  # тег "instagram"
+        default_tags=(681886, PARENT_TAG_ID),  # instagram, РОДИТЕЛЬ
         platform_id_field=settings.FIELD_IG_USERNAME,
         create_keywords=("курс",),
     ),
@@ -253,6 +269,14 @@ _BOT_CONFIGS: dict[str, BotConfig] = {
         lead_name="Заявка: ВК - Общая группа - ЕГЭ и ОГЭ",
         default_tags=(656132,),  # тег "vk"
         platform_id_field=settings.FIELD_VK_ID,
+    ),
+    # ВКонтакте — "Михаил Математик для средней школы" (Group ID: 233026270).
+    "233026270": BotConfig(
+        pipeline_id=10243538,
+        status_id=81078194,
+        lead_name="Заявка: ВК - Михаил Математика",
+        platform_id_field=settings.FIELD_VK_ID,  # поле контакта "Id страницы ВК" (814023)
+        utm_source="vk_mik_mat",
     ),
     "skidki_el_bot": BotConfig(
         pipeline_id=10195498,
@@ -421,7 +445,7 @@ _BOT_CONFIGS: dict[str, BotConfig] = {
     ),
     "el_asya_bot": BotConfig(
         pipeline_id=9472270,
-        status_id=75778598,
+        status_id=90260570,
         lead_name="Заявка: TG - @el_asya_bot",
         pipeline_triggers=_SALES_PIPELINE_TRIGGERS,
         stage_order=_TG_BOTS_STAGE_ORDER,
