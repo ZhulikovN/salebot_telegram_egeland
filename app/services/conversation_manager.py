@@ -1341,12 +1341,39 @@ class ConversationManager:
                 )
                 return
 
-            task_id = await self.amocrm.create_task(
-                lead_id=conversation.lead_id,
-                text=settings.BOT_RESTART_TASK_TEXT,
-                task_type_id=settings.AMOCRM_TASK_TYPE_CONTROL_ID,
-                complete_till_days=settings.BOT_RESTART_TASK_DEADLINE_DAYS,
-            )
+            try:
+                task_id = await self.amocrm.create_task(
+                    lead_id=conversation.lead_id,
+                    text=settings.BOT_RESTART_TASK_TEXT,
+                    task_type_id=settings.AMOCRM_TASK_TYPE_CONTROL_ID,
+                    complete_till_days=settings.BOT_RESTART_TASK_DEADLINE_DAYS,
+                )
+            except LeadNotFoundError:
+                # lead_id в БД устарел: сделку слили/удалили (NOVA merge).
+                # Ищем актуальную сделку контакта по всем воронкам и ставим
+                # задачу на неё (lead_id в БД обновится внутри).
+                old_lead_id = conversation.lead_id
+                fresh_lead_id = await self._resolve_lead_after_merge(
+                    old_lead_id=old_lead_id,
+                    conversation=conversation,
+                    platform_id=platform_id,
+                    bot_name=bot_name,
+                )
+                if not fresh_lead_id:
+                    logger.warning(
+                        "Bot restart task not created: lead %s deleted/merged and "
+                        "no current lead found: platform_id=%s, bot=%s",
+                        old_lead_id,
+                        platform_id,
+                        bot_name,
+                    )
+                    return
+                task_id = await self.amocrm.create_task(
+                    lead_id=fresh_lead_id,
+                    text=settings.BOT_RESTART_TASK_TEXT,
+                    task_type_id=settings.AMOCRM_TASK_TYPE_CONTROL_ID,
+                    complete_till_days=settings.BOT_RESTART_TASK_DEADLINE_DAYS,
+                )
             logger.info(
                 "bot restart task created: task_id=%s, lead_id=%s, platform_id=%s, "
                 "bot=%s, block_id=%s",

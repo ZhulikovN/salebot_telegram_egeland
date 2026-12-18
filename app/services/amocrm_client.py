@@ -1390,6 +1390,7 @@ class AmoCRMClient:
             
         Raises:
             ValueError: Если у сделки нет ответственного
+            LeadNotFoundError: Если сделка удалена/слита (204/not found)
         """
         logger.info("Creating task for lead %d: '%s'", lead_id, text)
         
@@ -1400,6 +1401,12 @@ class AmoCRMClient:
                 f"/leads/{lead_id}"
             )
             
+            if not lead_response:
+                # 204 No Content: сделка удалена или слита (NOVA merge).
+                # Это не "нет ответственного", а отсутствие сделки — вызывающий
+                # код может найти сделку-наследника.
+                raise LeadNotFoundError(f"Lead {lead_id} not found (204, deleted or merged)")
+
             responsible_user_id = lead_response.get("responsible_user_id")
             
             if not responsible_user_id:
@@ -1432,6 +1439,9 @@ class AmoCRMClient:
             
             return task_id
             
+        except LeadNotFoundError:
+            # Не ERROR: вызывающий код пытается найти актуальную сделку.
+            raise
         except Exception as e:
             logger.error("Error creating task: %s", e)
             raise
