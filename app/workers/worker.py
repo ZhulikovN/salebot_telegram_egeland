@@ -309,8 +309,12 @@ async def process_salebot_message(data: dict) -> None:
 
                 except Exception as e:
                     logger.error(
-                        "Error processing Salebot message in batch: %s",
+                        "Error processing Salebot message in batch: %r "
+                        "(platform_id=%s, bot=%s, is_bot_message=%s)",
                         e,
+                        msg.get("platform_id"),
+                        msg.get("bot_name"),
+                        msg.get("is_bot_message"),
                         exc_info=True,
                     )
                     # Уменьшаем счётчик даже при ошибке: сообщение уже извлечено
@@ -535,8 +539,10 @@ async def process_amojo_message(data: dict) -> None:
 
                 except Exception as e:
                     logger.error(
-                        "Error processing Amojo message in batch: %s",
+                        "Error processing Amojo message in batch: %r "
+                        "(conversation_id=%s)",
                         e,
+                        msg.get("conversation_id"),
                         exc_info=True,
                     )
                     # Уменьшаем счётчик даже при ошибке: сообщение уже извлечено
