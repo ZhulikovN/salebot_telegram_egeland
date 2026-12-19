@@ -1,4 +1,5 @@
 """Клиент для работы с amojo API (чаты AmoCRM)."""
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -18,6 +19,22 @@ logger = logging.getLogger(__name__)
 class AmojoNotFoundError(aiohttp.ClientError):
     """Чат не найден в amojo (4xx) — чат был удалён вручную в AmoCRM."""
     pass
+
+
+# Временные сетевые сбои при обращении к amojo: не удалось подключиться,
+# соединение оборвалось, истёк таймаут. Такие ошибки превращаются в
+# RetryableAmoCRMError, чтобы воркер поставил сообщение обратно в очередь,
+# а не потерял его.
+_AMOJO_TRANSIENT_ERRORS = (
+    asyncio.TimeoutError,
+    aiohttp.ServerTimeoutError,
+    aiohttp.ServerDisconnectedError,
+    aiohttp.ClientOSError,
+)
+
+# Отдельный короткий лимит на установку соединения, чтобы сбой обнаруживался
+# за 10 секунд, а не после всех 30.
+_AMOJO_TIMEOUT = aiohttp.ClientTimeout(total=30, sock_connect=10)
 
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
@@ -247,7 +264,7 @@ class AmojoClient:
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url, data=body_json.encode("utf-8"), headers=headers, timeout=aiohttp.ClientTimeout(total=30)
+                    url, data=body_json.encode("utf-8"), headers=headers, timeout=_AMOJO_TIMEOUT
                 ) as response:
                     if 400 <= response.status < 500:
                         text = await response.text()
@@ -267,5 +284,16 @@ class AmojoClient:
                     return await response.json()
 
         except Exception as e:
-            logger.error("Error sending message to amojo: %s", e)
+            # %r, а не %s: у TimeoutError текст пустой, и в логе была пустая строка.
+            logger.error("Error sending message to amojo: %r", e)
+
+            # Наши собственные ошибки (4xx, 5xx) обрабатываются выше по стеку как есть.
+            if isinstance(e, (AmojoNotFoundError, RetryableAmoCRMError)):
+                raise
+
+            if isinstance(e, _AMOJO_TRANSIENT_ERRORS):
+                raise RetryableAmoCRMError(
+                    f"Amojo connection error: {type(e).__name__}: {e}"
+                ) from e
+
             raise

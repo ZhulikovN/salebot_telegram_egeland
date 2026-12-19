@@ -16,6 +16,27 @@ class RetryableSalebotError(aiohttp.ClientError):
     pass
 
 
+# Временные сбои при отправке в Salebot, при которых сообщение нужно повторить,
+# а не выбрасывать:
+#  - RetryableSalebotError: 5xx и 400 "ERROR" от Salebot;
+#  - TimeoutError, ClientConnectorError: нет ответа / не удалось подключиться;
+#  - ServerDisconnectedError, ClientOSError, ClientPayloadError: соединение закрыто /
+#    сброшено (Errno 104) / ответ оборван (TransferEncodingError).
+# Обрыв тела ответа после уже полученного статуса обрабатывается отдельно в
+# send_message: 2xx считается успехом (без повтора, чтобы не было дубля),
+# 4xx/5xx повторяется. Остальные обрывы (до статуса) могли дойти до Salebot, так что
+# при повторе возможен дубль сообщения у клиента. Это сознательный выбор:
+# дубль лучше потери.
+_SALEBOT_TRANSIENT_ERRORS = (
+    RetryableSalebotError,
+    asyncio.TimeoutError,
+    aiohttp.ClientConnectorError,
+    aiohttp.ClientPayloadError,
+    aiohttp.ServerDisconnectedError,
+    aiohttp.ClientOSError,
+)
+
+
 class SalebotClient:
     """Клиент для отправки сообщений через Salebot API."""
 
@@ -103,7 +124,30 @@ class SalebotClient:
                     async with session.post(
                         url, json=payload, timeout=aiohttp.ClientTimeout(total=30)
                     ) as response:
-                        text = await response.text()
+                        try:
+                            text = await response.text()
+                        except (
+                            aiohttp.ClientPayloadError,
+                            aiohttp.ServerDisconnectedError,
+                            aiohttp.ClientOSError,
+                        ) as body_error:
+                            # Статус ответа уже получен, оборвалось только тело.
+                            if response.status < 400:
+                                # 2xx: Salebot принял сообщение. Повтор дал бы дубль
+                                # у клиента, поэтому считаем отправку успешной.
+                                logger.warning(
+                                    "Salebot accepted message (status %s) but response "
+                                    "body was cut off, not retrying: client_id=%s, %r",
+                                    response.status,
+                                    client_id,
+                                    body_error,
+                                )
+                                return {"status": "ok", "response": ""}
+                            # 4xx/5xx: сообщение не принято, тело потеряно — повторяем.
+                            raise RetryableSalebotError(
+                                f"Salebot API error {response.status}: "
+                                f"response body cut off ({body_error!r})"
+                            ) from body_error
 
                         if response.status >= 500:
                             raise RetryableSalebotError(
@@ -136,7 +180,7 @@ class SalebotClient:
                         except json.JSONDecodeError:
                             return {"status": "ok", "response": text}
 
-            except (RetryableSalebotError, asyncio.TimeoutError, aiohttp.ClientConnectorError) as e:
+            except _SALEBOT_TRANSIENT_ERRORS as e:
                 # aiohttp.ClientConnectorError (включая ClientConnectorCertificateError,
                 # ClientConnectorSSLError, ошибки DNS/TCP-connect) возникает на этапе
                 # установки соединения — до отправки тела запроса. Salebot в этот
