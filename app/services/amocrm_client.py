@@ -268,7 +268,11 @@ class AmoCRMClient:
 
         if response.status == 400:
             text = await response.text()
-            if "not found" in text.lower():
+            # Код 237 (POST /tasks): "Добавление задач: по данному ID элемента не
+            # найдены некоторые сделки" (справочник кодов ошибок amoCRM). Сделку
+            # слили/удалили между GET /leads/{id} и POST /tasks — то же самое, что
+            # "not found", только текст без этих слов.
+            if "not found" in text.lower() or "код ошибки 237" in text.lower():
                 # Сделка/контакт удалены или слиты NOVA — ПОСТОЯННАЯ ошибка
                 # (повтор никогда не поможет), и почти всегда ожидаемая —
                 # у вызывающего кода почти везде есть recovery через

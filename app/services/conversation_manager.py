@@ -48,6 +48,12 @@ _entry_blocks_cache: dict[str, tuple[float, set[int]]] = {}
 # сначала пробовался sendVideo.
 _VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".3gp"}
 
+# Поиск сделки-наследника после слияния NOVA (_resolve_lead_after_merge):
+# всего 3 попытки (первая + 2 повтора) с паузой 2 с — максимум +4 с ожидания,
+# и только если поиск вернул пустой результат.
+_RESOLVE_LEAD_SEARCH_ATTEMPTS = 3
+_RESOLVE_LEAD_SEARCH_DELAY_SEC = 2.0
+
 
 def _is_valid_media_url(value: str) -> bool:
     """
@@ -576,20 +582,42 @@ class ConversationManager:
             old_lead_id,
             conversation.contact_id,
         )
-        try:
-            duplicate_lead = await self.amocrm.check_duplicate_lead(
-                contact_id=conversation.contact_id,
-                pipeline_id=None,
-                only_open=False,
-            )
-        except Exception as e:
-            # Настоящая неудача — сам поиск упал (не "не нашли", а ошибка запроса).
-            logger.error(
-                "Failed to search for current lead after merge for contact=%s: %s",
+        # Пока NOVA сливает сделки, поиск по контакту может на пару секунд
+        # вернуть пустой список (наблюдалось 19.12: пусто в 09:34:20, а позже тот
+        # же запрос находил сделку-наследника). Поэтому "ничего не нашли" не
+        # считаем окончательным ответом и повторяем поиск, но строго ограниченно:
+        # всего _RESOLVE_LEAD_SEARCH_ATTEMPTS попыток с паузой между ними.
+        # Повтор делается ТОЛЬКО при пустом результате; ошибка самого запроса
+        # (исключение) сразу завершает метод без повторов — сетевые ретраи уже
+        # есть внутри amocrm_client._make_request.
+        duplicate_lead = None
+        for attempt in range(1, _RESOLVE_LEAD_SEARCH_ATTEMPTS + 1):
+            try:
+                duplicate_lead = await self.amocrm.check_duplicate_lead(
+                    contact_id=conversation.contact_id,
+                    pipeline_id=None,
+                    only_open=False,
+                )
+            except Exception as e:
+                # Настоящая неудача — сам поиск упал (не "не нашли", а ошибка запроса).
+                logger.error(
+                    "Failed to search for current lead after merge for contact=%s: %s",
+                    conversation.contact_id,
+                    e,
+                )
+                return None
+
+            if duplicate_lead or attempt == _RESOLVE_LEAD_SEARCH_ATTEMPTS:
+                break
+
+            logger.info(
+                "Current lead not found yet for contact=%s (attempt %d/%d), retry in %.1fs",
                 conversation.contact_id,
-                e,
+                attempt,
+                _RESOLVE_LEAD_SEARCH_ATTEMPTS,
+                _RESOLVE_LEAD_SEARCH_DELAY_SEC,
             )
-            return None
+            await asyncio.sleep(_RESOLVE_LEAD_SEARCH_DELAY_SEC)
 
         if not duplicate_lead:
             # Настоящая неудача — искали и ничего не нашли, восстановиться не удалось.
